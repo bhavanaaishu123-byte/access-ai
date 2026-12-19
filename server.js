@@ -17,22 +17,27 @@ const upload = multer({
   }
 });
 
-// CORS configuration for local development
+// Allowed frontend origins.
+// Add your Vercel website URL to CLIENT_ORIGIN in Render later.
+const allowedOrigins = [
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+  ...(process.env.CLIENT_ORIGIN || "")
+    .split(",")
+    .map(origin => origin.trim())
+    .filter(Boolean)
+];
+
 app.use(
   cors({
     origin: (origin, callback) => {
-      // Allow requests without an Origin header
-      // and local Vite development servers.
-      const isLocalOrigin =
-        !origin ||
-        /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin);
-
-      if (isLocalOrigin) {
-        callback(null, true);
-      } else {
-        console.error("Blocked CORS origin:", origin);
-        callback(new Error("CORS origin not allowed"));
+      // Allow requests without an Origin header and configured origins.
+      if (!origin || allowedOrigins.includes(origin)) {
+        return callback(null, true);
       }
+
+      console.error("Blocked CORS origin:", origin);
+      return callback(new Error("CORS origin not allowed"));
     },
     methods: ["GET", "POST", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization"]
@@ -49,6 +54,13 @@ app.get("/", (req, res) => {
   });
 });
 
+// Additional health endpoint
+app.get("/health", (req, res) => {
+  res.status(200).json({
+    status: "healthy"
+  });
+});
+
 // Roboflow image detection route
 app.post(
   "/api/detect",
@@ -57,7 +69,6 @@ app.post(
     try {
       console.log("Image detection request received");
 
-      // Check uploaded image
       if (!req.file) {
         return res.status(400).json({
           error: "Please upload an image."
@@ -67,21 +78,18 @@ app.post(
       console.log("Uploaded image:", req.file.originalname);
       console.log("Image size:", req.file.size, "bytes");
 
-      // Check API key
       if (!process.env.ROBOFLOW_API_KEY) {
         console.error("Roboflow API key is missing");
 
         return res.status(500).json({
-          error: "Roboflow API key is missing from .env"
+          error: "Roboflow API key is missing"
         });
       }
 
-      // Convert image to Base64
       const imageBase64 = req.file.buffer.toString("base64");
 
       console.log("Sending image to Roboflow...");
 
-      // Send image to Roboflow
       const response = await fetch(
         "https://serverless.roboflow.com/bhavanas-workspace-3pdnz/workflows/access-ai-image-detection-1797172764000",
         {
@@ -101,7 +109,6 @@ app.post(
         }
       );
 
-      // Read response safely
       const responseText = await response.text();
 
       let result;
@@ -116,7 +123,6 @@ app.post(
 
       console.log("Roboflow status:", response.status);
 
-      // Handle Roboflow errors
       if (!response.ok) {
         console.error("Roboflow error:", result);
 
@@ -150,6 +156,16 @@ app.use((err, req, res, next) => {
     return next(err);
   }
 
+  if (err instanceof multer.MulterError) {
+    return res.status(
+      err.code === "LIMIT_FILE_SIZE" ? 413 : 400
+    ).json({
+      error: err.code === "LIMIT_FILE_SIZE"
+        ? "Image must be 10 MB or smaller."
+        : err.message
+    });
+  }
+
   return res.status(500).json({
     error: err.message || "Internal server error"
   });
@@ -159,7 +175,7 @@ app.use((err, req, res, next) => {
 app.listen(PORT, () => {
   console.log("-----------------------------------");
   console.log("ACCESS AI backend started");
-  console.log(`Backend URL: http://localhost:${PORT}`);
-  console.log("CORS: Local development origins allowed");
+  console.log(`Listening on port: ${PORT}`);
+  console.log("CORS allowed origins:", allowedOrigins);
   console.log("-----------------------------------");
 });
