@@ -1,32 +1,6 @@
 {
-  "name": "access-ai-day1",
-  "private": true,
-  "version": "1.0.0",
-  "type": "module",
-  "scripts": {
-    "dev": "vite",
-    "build": "vite build",
-    "preview": "vite preview",
-    "server": "node server.js",
-    "dev:server": "node --watch server.js"
-  },
   "dependencies": {
     "@tensorflow-models/coco-ssd": "^2.2.3",
-    "@tensorflow/tfjs": "^4.22.0",
-    "cors": "^2.8.6",
-    "dotenv": "^18.0.10",
-    "express": "^5.3.0",
-    "framer-motion": "^12.23.12",
-    "leaflet": "^1.9.4",
-    "lucide-react": "^0.468.0",
-    "multer": "^2.5.0",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "react-leaflet": "^4.2.1",
-    "tesseract.js": "^7.0.0"
-  },
-  "devDependencies": {
-    "@vitejs/plugin-react": "^4.3.4",
-    "vite": "^6.0.5"
+    "@tensorflow/tfjs": "^4.22.0"
   }
 }
