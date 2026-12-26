@@ -190,7 +190,7 @@ function ProfileScreen({ onSelect, onBack }) {
   </main>;
 }
 
-function Dashboard({ profile, onProfile, active, setActive, textReaderActive, voiceNavigationCommand }) {
+function Dashboard({ profile, onProfile, active, setActive, textReaderActive }) {
   const selected = profiles.find(p=>p.id===profile);
   const ActiveIcon = selected.icon;
   const current = modules.find(m=>m.id===active);
@@ -209,11 +209,7 @@ function Dashboard({ profile, onProfile, active, setActive, textReaderActive, vo
         <VisionAssistant profile={profile} textReaderActive={textReaderActive}/>
       ) : active === 'wheelchair' ? (
         <WheelchairAssistant profile={profile}/>
-        ) : active === 'wayfinding' ? (
-  <AudioWayfinding profile={selected.title} voiceCommand={voiceNavigationCommand}/>
-      ) : active === 'mobility' ? (
-  <MobilityAssistant profile={selected.title}/>
-      ) : active === 'reports' ? (
+        ) : active === 'reports' ? (
   <AccessibilityReports profile={selected.title}/>
 ) : (
   <ModulePlaceholder module={current} profile={selected.title}/>
@@ -739,16 +735,18 @@ function WheelchairAssistant({ profile }) {
     setResult(null);
 
     try {
-      const formData = new FormData();
-      formData.append('image', selectedFile);
+  const formData = new FormData();
+  formData.append('image', selectedFile);
 
-      const response = await fetch(
-        'http://localhost:5000/api/detect',
-        {
-          method: 'POST',
-          body: formData
-        }
-      );
+  const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
+
+  const response = await fetch(
+    `${API_BASE_URL}/api/detect`,
+    {
+      method: 'POST',
+      body: formData
+    }
+  );
 
       const responseText = await response.text();
 
@@ -1070,284 +1068,653 @@ localStorage.setItem(
     </div>
   );
 }
-function decodeValhallaShape(encoded, precision = 6) {
-  let index = 0;
-  let lat = 0;
-  let lon = 0;
-  const coordinates = [];
-  const factor = 10 ** precision;
-
-  while (index < encoded.length) {
-    let result = 0;
-    let shift = 0;
-    let byte;
-    do {
-      byte = encoded.charCodeAt(index++) - 63;
-      result |= (byte & 0x1f) << shift;
-      shift += 5;
-    } while (byte >= 0x20 && index < encoded.length);
-    lat += (result & 1) ? ~(result >> 1) : (result >> 1);
-
-    result = 0;
-    shift = 0;
-    do {
-      byte = encoded.charCodeAt(index++) - 63;
-      result |= (byte & 0x1f) << shift;
-      shift += 5;
-    } while (byte >= 0x20 && index < encoded.length);
-    lon += (result & 1) ? ~(result >> 1) : (result >> 1);
-    coordinates.push([lat / factor, lon / factor]);
-  }
-  return coordinates;
-}
-
-function AudioWayfinding({ profile, voiceCommand }) {
+function AudioWayfinding({ profile }) {
   const [destination, setDestination] = useState('');
   const [location, setLocation] = useState(null);
-  const [liveLocation, setLiveLocation] = useState(null);
-  const [status, setStatus] = useState('Waiting for voice destination.');
+  const [status, setStatus] = useState('Location not checked');
   const [loading, setLoading] = useState(false);
   const [route, setRoute] = useState(null);
   const [steps, setSteps] = useState([]);
   const [stepIndex, setStepIndex] = useState(0);
-  const [isNavigating, setIsNavigating] = useState(false);
-  const [offRoute, setOffRoute] = useState(false);
-  const watchIdRef = useRef(null);
-  const stepsRef = useRef([]);
-  const stepIndexRef = useRef(0);
-  const lastVoiceCommandIdRef = useRef(null);
-  const offRouteAlertedRef = useRef(false);
-  const arrivalAnnouncedRef = useRef(false);
-
-  useEffect(() => {
-    stepsRef.current = steps;
-    stepIndexRef.current = stepIndex;
-  }, [steps, stepIndex]);
-
-  const stopVoiceNavigation = () => {
+const [isNavigating, setIsNavigating] = useState(false);
+const [navigationStatus, setNavigationStatus] = useState('Not started');
+const [liveLocation, setLiveLocation] = useState(null);
+const [offRoute, setOffRoute] = useState(false);
+const offRouteAlertedRef = useRef(false);
+const watchIdRef = useRef(null);
+useEffect(() => {
+  return () => {
     if (watchIdRef.current !== null) {
       navigator.geolocation.clearWatch(watchIdRef.current);
-      watchIdRef.current = null;
     }
-    setLiveLocation(null);
-    setIsNavigating(false);
-    setStatus('Navigation stopped.');
-    window.speechSynthesis?.cancel();
+
+    window.speechSynthesis.cancel();
   };
-
-  useEffect(() => () => {
-    if (watchIdRef.current !== null) navigator.geolocation.clearWatch(watchIdRef.current);
-  }, []);
-
-  const getLocation = () => new Promise((resolve, reject) => {
+}, []);
+  const getLocation = () => {
     if (!navigator.geolocation) {
-      reject(new Error('Location services are not supported by this browser.'));
+      setStatus('Geolocation is not supported by this browser.');
+      speak('Location services are not supported.');
       return;
     }
-    setStatus('Finding your current location...');
+
+    setLoading(true);
+    setStatus('Getting your current location...');
+
     navigator.geolocation.getCurrentPosition(
-      position => {
+      (position) => {
         const coords = {
           latitude: position.coords.latitude,
           longitude: position.coords.longitude
         };
-        setLocation(coords);
-        setLiveLocation(coords);
-        setStatus('Current location found.');
-        resolve(coords);
-      },
-      error => {
-        const message = error.code === 1
-          ? 'Location permission was denied. Please allow location access in your browser.'
-          : error.code === 2
-          ? 'Your current location is unavailable. Please check GPS.'
-          : 'Location request timed out. Please try again.';
-        setStatus(message);
-        reject(new Error(message));
-      },
-      { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 }
-    );
-  });
 
-  const calculateRoute = async (spokenDestination) => {
-    const cleanDestination = spokenDestination.trim();
-    if (!cleanDestination) return;
-    setDestination(cleanDestination);
+        setLocation(coords);
+        setRoute(null);
+        setSteps([]);
+        setStatus('Your current location was found.');
+        setLoading(false);
+
+        speak('Your current location has been found.');
+      },
+      (error) => {
+        setLoading(false);
+
+        const message =
+          error.code === 1
+            ? 'Location permission was denied. Please allow location access.'
+            : error.code === 2
+            ? 'Your location is currently unavailable.'
+            : 'Location request timed out. Please try again.';
+
+        setStatus(message);
+        speak(message);
+      },
+      {
+        enableHighAccuracy: true,
+        timeout: 15000
+      }
+    );
+  };
+
+  const handleDestination = async (startLocation = location) => {
+    if (!destination.trim()) {
+      speak('Please enter your destination first.');
+      return;
+    }
+
+    if (!startLocation) {
+      speak('Please find your current location first.');
+      return;
+    }
+
     setLoading(true);
-    setStatus(`Searching for ${cleanDestination}...`);
     setRoute(null);
     setSteps([]);
-    try {
-      const startLocation = location || await getLocation();
-      const searchUrl = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=${encodeURIComponent(cleanDestination)}`;
-      const searchResponse = await fetch(searchUrl, { headers: { Accept: 'application/json' } });
-      if (!searchResponse.ok) throw new Error('Place search is temporarily unavailable. Please try again.');
-      const places = await searchResponse.json();
-      if (!places.length) throw new Error('I could not find that destination. Please say the place name and town again.');
+    setStatus('Searching for destination...');
 
-      const destinationPoint = { lat: Number(places[0].lat), lon: Number(places[0].lon) };
-      const routeResponse = await fetch('https://valhalla1.openstreetmap.de/route', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({
-          locations: [
-            { lat: startLocation.latitude, lon: startLocation.longitude },
-            destinationPoint
-          ],
-          costing: 'pedestrian',
-          directions_options: { units: 'kilometers', language: 'en-US' }
-        })
-      });
-      if (!routeResponse.ok) throw new Error('Walking route service is unavailable right now. Please try again later.');
-      const routeData = await routeResponse.json();
-      const trip = routeData.trip;
-      if (!trip?.legs?.length || !trip.legs[0].shape) {
-        throw new Error('No walking route was found for this destination.');
+    try {
+      // Find the destination using OpenStreetMap
+      const searchUrl =
+        `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=${encodeURIComponent(destination)}`;
+
+      const searchResponse = await fetch(searchUrl);
+
+      if (!searchResponse.ok) {
+        throw new Error('Destination search failed. Please try again.');
       }
 
-      const coordinates = trip.legs.flatMap((leg, index) => {
-        const decoded = decodeValhallaShape(leg.shape, 6);
-        return index ? decoded.slice(1) : decoded;
-      });
-      const maneuvers = trip.legs.flatMap(leg => leg.maneuvers || []);
-      const routeSteps = maneuvers.map(maneuver => ({
-        instruction: maneuver.instruction || 'Continue along the walking route.',
-        shapeIndex: Number(maneuver.begin_shape_index || 0)
-      })).filter(item => item.instruction);
-      if (!routeSteps.length) routeSteps.push({ instruction: 'Follow the walking route shown on the map.', shapeIndex: 0 });
+      const places = await searchResponse.json();
 
-      const summary = trip.summary || {};
+      if (!places.length) {
+        throw new Error('Destination not found. Try a more complete address.');
+      }
+
+      const destinationLat = Number(places[0].lat);
+      const destinationLon = Number(places[0].lon);
+
+      // Calculate a driving route using OSRM
+      const routeUrl =
+        `https://router.project-osrm.org/route/v1/driving/` +
+        `${startLocation.longitude},${startLocation.latitude};` +
+        `${destinationLon},${destinationLat}` +
+        `?overview=full&geometries=geojson&steps=true`;
+
+      const routeResponse = await fetch(routeUrl);
+
+const responseText = await routeResponse.text();
+
+let routeData;
+
+try {
+  routeData = JSON.parse(responseText);
+} catch {
+  throw new Error(
+    `Route server returned an invalid response (${routeResponse.status}).`
+  );
+}
+
+if (!routeResponse.ok) {
+  throw new Error(
+    `Route service error (${routeResponse.status}): ${
+      routeData.message || routeData.code || 'Unknown error'
+    }`
+  );
+}
+
+      if (routeData.code !== 'Ok' || !routeData.routes?.length) {
+        throw new Error('No road route was found for this destination.');
+      }
+
+      const selectedRoute = routeData.routes[0];
+
+      const mapCoordinates =
+        selectedRoute.geometry.coordinates.map(
+          ([longitude, latitude]) => [latitude, longitude]
+        );
+
+      // Convert route steps into spoken instructions
+      const routeSteps = selectedRoute.legs.flatMap((leg) =>
+        leg.steps
+          .filter((step) => step.distance > 5)
+          .map((step) => {
+            const maneuver = step.maneuver || {};
+            const roadName = step.name || 'the road';
+
+            let instruction = 'Continue';
+
+            if (maneuver.type === 'depart') {
+              instruction = 'Start by';
+            } else if (maneuver.type === 'arrive') {
+              instruction = 'You have arrived at your destination.';
+            } else if (maneuver.type === 'turn') {
+              instruction = `Turn ${maneuver.modifier || ''}`;
+            } else if (maneuver.type === 'new name') {
+              instruction = 'Continue onto';
+            } else if (maneuver.type === 'roundabout' ||
+                       maneuver.type === 'rotary') {
+              instruction = 'Enter the roundabout';
+            } else if (maneuver.type === 'merge') {
+              instruction = 'Merge';
+            } else if (maneuver.type === 'fork') {
+              instruction = `At the fork, keep ${maneuver.modifier || 'straight'}`;
+            }
+
+            if (maneuver.type === 'arrive') {
+              return instruction;
+            }
+
+            return `${instruction} ${roadName} for approximately ${Math.round(step.distance)} metres.`;
+          })
+      );
+
       setRoute({
-        coordinates,
-        destination: [destinationPoint.lat, destinationPoint.lon],
-        distance: (summary.length || 0) * 1000,
-        duration: summary.time || 0,
-        name: places[0].display_name || cleanDestination
+        coordinates: mapCoordinates,
+        destination: [destinationLat, destinationLon],
+        distance: selectedRoute.distance,
+        duration: selectedRoute.duration,
+        name: places[0].display_name
       });
+
       setSteps(routeSteps);
       setStepIndex(0);
-      setStatus('Walking route ready. Voice guidance is starting.');
-      speak(`Walking route found to ${cleanDestination}. The distance is approximately ${(summary.length || 0).toFixed(1)} kilometres. ${routeSteps[0].instruction}`);
-      startGpsTracking(coordinates, routeSteps, destinationPoint);
+      setStatus('Road route calculated successfully.');
+
+      speak(
+        `Route found. The road distance is approximately ${(
+          selectedRoute.distance / 1000
+        ).toFixed(1)} kilometres. Estimated driving time is ${Math.round(
+          selectedRoute.duration / 60
+        )} minutes. ${routeSteps[0] || 'Follow the route shown on the map.'}`
+      );
+
     } catch (error) {
-      console.error('Pedestrian route error:', error);
-      setStatus(error.message || 'Unable to calculate a walking route.');
-      speak(error.message || 'Unable to calculate a walking route.');
-    } finally {
-      setLoading(false);
+  console.error('Route calculation error:', error);
+
+  const errorMessage =
+    error.message || 'Unable to calculate route. Please try again.';
+
+  setStatus(errorMessage);
+  speak(errorMessage);
+
+  setRoute(null);
+  setSteps([]);
+  setStepIndex(0);
+} finally {
+  setLoading(false);
+}
+  };
+
+  const speakNextStep = () => {
+    if (!steps.length) {
+      speak('Please calculate a route first.');
+      return;
     }
+
+    const nextIndex = Math.min(stepIndex + 1, steps.length - 1);
+    setStepIndex(nextIndex);
+    speak(steps[nextIndex]);
+  };
+const startVoiceNavigation = () => {
+  if (isNavigating && watchIdRef.current !== null) return;
+  if (!steps.length) {
+    speak('Please calculate a route first.');
+    return;
+  }
+
+  window.speechSynthesis.cancel();
+
+  setIsNavigating(true);
+  setNavigationStatus('Navigation in progress');
+startLiveTracking();
+  let index = stepIndex;
+
+  const speakStep = () => {
+    if (index >= steps.length) {
+  stopVoiceNavigation();
+  speak('You have completed all route instructions.');
+  return;
+}
+
+    setStepIndex(index);
+
+    const utterance = new SpeechSynthesisUtterance(
+      steps[index]
+    );
+
+    utterance.lang = 'en-IN';
+    utterance.rate = 0.9;
+
+    utterance.onend = () => {
+      index++;
+      speakStep();
+    };
+
+    utterance.onerror = () => {
+      setIsNavigating(false);
+    };
+
+    window.speechSynthesis.speak(utterance);
   };
 
-  const distanceMeters = (a, b) => {
-    const rad = value => value * Math.PI / 180;
-    const dLat = rad(b[0] - a[0]);
-    const dLon = rad(b[1] - a[1]);
-    const lat1 = rad(a[0]);
-    const lat2 = rad(b[0]);
-    const h = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
-    return 6371000 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+  speakStep();
+};
+
+const startLiveTracking = () => {
+  if (!navigator.geolocation) {
+    speak('GPS tracking is not supported.');
+    return;
+  }
+
+  if (watchIdRef.current !== null) {
+    navigator.geolocation.clearWatch(watchIdRef.current);
+  }
+
+  watchIdRef.current = navigator.geolocation.watchPosition(
+    (position) => {
+      const coords = {
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude
+      };
+
+      setLiveLocation(coords);
+
+if (route?.coordinates?.length) {
+  const toRadians = (degrees) => degrees * Math.PI / 180;
+
+  const distanceInMeters = (point1, point2) => {
+    const R = 6371000;
+
+    const lat1 = toRadians(point1[0]);
+    const lat2 = toRadians(point2[0]);
+
+    const dLat = toRadians(point2[0] - point1[0]);
+    const dLon = toRadians(point2[1] - point1[1]);
+
+    const a =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(lat1) * Math.cos(lat2) *
+      Math.sin(dLon / 2) ** 2;
+
+    return R * 2 * Math.atan2(
+      Math.sqrt(a),
+      Math.sqrt(1 - a)
+    );
   };
 
-  const startGpsTracking = (coordinates, routeSteps, destinationPoint) => {
-    if (!navigator.geolocation) return;
-    if (watchIdRef.current !== null) navigator.geolocation.clearWatch(watchIdRef.current);
-    arrivalAnnouncedRef.current = false;
-    offRouteAlertedRef.current = false;
-    setIsNavigating(true);
-    setStatus('Live GPS walking guidance is active.');
-    watchIdRef.current = navigator.geolocation.watchPosition(position => {
-      const current = [position.coords.latitude, position.coords.longitude];
-      setLiveLocation({ latitude: current[0], longitude: current[1] });
-      const destinationDistance = distanceMeters(current, [destinationPoint.lat, destinationPoint.lon]);
-      if (destinationDistance < 25 && !arrivalAnnouncedRef.current) {
-        arrivalAnnouncedRef.current = true;
-        speak('You appear to have reached your destination. Please confirm your surroundings safely.');
-        if (watchIdRef.current !== null) navigator.geolocation.clearWatch(watchIdRef.current);
-        watchIdRef.current = null;
-        setLiveLocation({ latitude: current[0], longitude: current[1] });
-        setIsNavigating(false);
-        setStatus('Destination reached. Please verify your surroundings.');
-        return;
-      }
+  const distances = route.coordinates.map(point =>
+    distanceInMeters(
+      [coords.latitude, coords.longitude],
+      point
+    )
+  );
 
-      let nearestDistance = Infinity;
-      let nearestIndex = 0;
-      coordinates.forEach((point, index) => {
-        const distance = distanceMeters(current, point);
-        if (distance < nearestDistance) { nearestDistance = distance; nearestIndex = index; }
-      });
-      const isAway = nearestDistance > 60;
-      setOffRoute(isAway);
-      if (isAway && !offRouteAlertedRef.current) {
-        offRouteAlertedRef.current = true;
-        speak('Warning. Your GPS position appears away from the planned route. Please stop in a safe place and check your surroundings.');
-      } else if (!isAway) {
-        offRouteAlertedRef.current = false;
-      }
+  const nearestDistance = distances.length
+  ? Math.min(...distances)
+  : Infinity;
+  const isAway = nearestDistance > 50 && nearestDistance < 10000;
 
-      const nextStepIndex = routeSteps.findIndex((step, index) => index > stepIndexRef.current && step.shapeIndex >= nearestIndex);
-      if (nextStepIndex > stepIndexRef.current && nextStepIndex < routeSteps.length) {
-        stepIndexRef.current = nextStepIndex;
-        setStepIndex(nextStepIndex);
-        speak(routeSteps[nextStepIndex].instruction);
-      }
-    }, error => {
-      console.warn('GPS tracking error:', error.message);
-      setStatus('Live GPS signal interrupted. Please check location permission and signal.');
-    }, { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 });
-  };
+setOffRoute(isAway);
 
-  const repeatDirections = () => {
-    const currentStep = stepsRef.current[stepIndexRef.current];
-    speak(currentStep?.instruction || 'Please say, take me to, followed by your destination.');
-  };
+if (isAway && !offRouteAlertedRef.current) {
+  offRouteAlertedRef.current = true;
 
-  useEffect(() => {
-    if (!voiceCommand || voiceCommand.id === lastVoiceCommandIdRef.current) return;
-    lastVoiceCommandIdRef.current = voiceCommand.id;
-    if (voiceCommand.type === 'open') {
-      getLocation().then(() => speak('Your navigation page is open. Your current location is found. Please say, take me to, followed by your destination.'))
-        .catch(error => speak(error.message));
-    } else if (voiceCommand.type === 'destination') {
-      calculateRoute(voiceCommand.value);
-    } else if (voiceCommand.type === 'repeat') {
-      repeatDirections();
-    } else if (voiceCommand.type === 'stop') {
-      stopVoiceNavigation();
-      speak('Navigation stopped.');
+  speak(
+    'Warning! You may be off route. Please check your direction.'
+  );
+}
+
+if (!isAway) {
+  offRouteAlertedRef.current = false;
+}
+}
+
+    },
+    (error) => {
+  console.error('GPS tracking error:', error.message);
+
+  if (error.code === 1) {
+    setStatus('Location permission denied. Please allow GPS access.');
+  } else if (error.code === 2) {
+    setStatus('Your current location is unavailable.');
+  } else if (error.code === 3) {
+    setStatus('GPS request timed out. Please try again.');
+  } else {
+    setStatus('Live GPS tracking unavailable.');
+  }
+},
+    {
+      enableHighAccuracy: true,
+      maximumAge: 1000,
+      timeout: 15000
     }
-  }, [voiceCommand]);
+  );
+};
+
+
+const stopVoiceNavigation = () => {
+  window.speechSynthesis.cancel();
+
+  if (watchIdRef.current !== null) {
+    navigator.geolocation.clearWatch(watchIdRef.current);
+    watchIdRef.current = null;
+  }
+
+  setLiveLocation(null);
+  setIsNavigating(false);
+  setNavigationStatus('Navigation stopped');
+};
 
   return (
     <div className="module-detail">
-      <div className="detail-icon"><AudioLines size={34}/></div>
-      <span className="eyebrow">VOICE-FIRST WALKING NAVIGATION</span>
+      <div className="detail-icon">
+        <AudioLines size={34}/>
+      </div>
+
+      <span className="eyebrow">VOICE GUIDANCE</span>
       <h2>Audio Wayfinding</h2>
-      <p>Speak your destination and receive walking directions. No destination form or navigation buttons are required.</p>
-      <div className="notice subtle" role="status" aria-live="polite" style={{ marginTop: '18px' }}>
-        <MapPin size={19}/><div><b>Navigation status</b><span>{status}</span>
-          {location && <span>Current GPS: {location.latitude.toFixed(5)}, {location.longitude.toFixed(5)}</span>}
-          {destination && <span>Destination: {destination}</span>}
+
+      <p>
+        Find a destination, calculate a road route and hear navigation instructions.
+      </p>
+
+      <div className="notice">
+        <CircleHelp size={19}/>
+        <div>
+          <b>Step 1: Find your location</b>
+          <span>Allow browser location permission when requested.</span>
         </div>
       </div>
-      {loading && <p role="status">Finding your walking route...</p>}
+
+      <button
+        className="primary-btn"
+        onClick={getLocation}
+        disabled={loading}
+        style={{ marginTop: '20px' }}
+      >
+        <MapPin size={18}/>
+        {loading ? 'Please wait...' : 'Get My Current Location'}
+      </button>
+
+      <div className="notice subtle" style={{ marginTop: '16px' }}>
+        <MapPin size={18}/>
+        <div>
+          <b>Location status</b>
+          <span>{status}</span>
+
+          {location && (
+            <span>
+              Latitude: {location.latitude.toFixed(5)}
+              <br/>
+              Longitude: {location.longitude.toFixed(5)}
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div style={{ marginTop: '24px' }}>
+        <h3>Step 2: Enter your destination</h3>
+
+        <input
+          type="text"
+          value={destination}
+          onChange={(event) => setDestination(event.target.value)}
+          placeholder="Enter a place or full address"
+          style={{
+            width: '100%',
+            padding: '14px',
+            marginTop: '10px',
+            borderRadius: '10px',
+            border: '1px solid #ccc',
+            fontSize: '16px'
+          }}
+        />
+
+        <button
+          className="primary-btn"
+          onClick={() => handleDestination()}
+          disabled={loading}
+          style={{ marginTop: '14px' }}
+        >
+          <Route size={18}/>
+          {loading ? 'Calculating route...' : 'Find Route'}
+        </button>
+      </div>
+
       {route && location && (
-        <>
-          {offRoute && <div className="notice" style={{ marginTop: '14px' }}><CircleHelp size={18}/><div><b>GPS route warning</b><span>Your reported GPS position appears away from the planned route. Stop safely and verify your surroundings.</span></div></div>}
-          <div style={{ height: '360px', width: '100%', borderRadius: '12px', overflow: 'hidden', marginTop: '16px' }}>
-            <MapContainer bounds={route.coordinates} scrollWheelZoom={false} style={{ height: '100%', width: '100%' }}>
-              <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
-              <CircleMarker center={[location.latitude, location.longitude]} radius={8} pathOptions={{ color: 'green' }}><Popup>Starting location</Popup></CircleMarker>
-              {liveLocation && <CircleMarker center={[liveLocation.latitude, liveLocation.longitude]} radius={9} pathOptions={{ color: 'blue', fillColor: 'blue', fillOpacity: 0.85 }}><Popup>Current GPS location</Popup></CircleMarker>}
-              <CircleMarker center={route.destination} radius={8} pathOptions={{ color: 'red' }}><Popup>Destination</Popup></CircleMarker>
-              <Polyline positions={route.coordinates} pathOptions={{ color: '#2563eb', weight: 5 }} />
+        <div style={{ marginTop: '24px' }}>
+          <h3>Route Map</h3>
+
+          <div style={{
+            height: '350px',
+            width: '100%',
+            borderRadius: '12px',
+            overflow: 'hidden',
+            marginTop: '12px'
+          }}>
+            {offRoute && (
+  <div style={{
+    background: '#fee2e2',
+    color: '#b91c1c',
+    padding: '12px',
+    borderRadius: '8px',
+    marginBottom: '10px',
+    fontWeight: 'bold'
+  }}>
+    ⚠️ Warning! You may be off route. Please check your direction.
+  </div>
+)}
+           <div style={{
+  padding: '10px',
+  marginBottom: '10px',
+  borderRadius: '8px',
+  background: '#e0f2fe',
+  color: '#075985',
+  fontWeight: 'bold'
+}}>
+  Navigation Status: {navigationStatus}
+</div>
+            <MapContainer
+              bounds={route.coordinates}
+              scrollWheelZoom={true}
+              style={{ height: '100%', width: '100%' }}
+            >
+              <TileLayer
+                attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+                url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+              />
+
+              <CircleMarker
+                center={[location.latitude, location.longitude]}
+                radius={9}
+                pathOptions={{ color: 'green' }}
+              >
+                <Popup>Starting location</Popup>
+              </CircleMarker>
+{liveLocation && (
+  <CircleMarker
+    center={[
+      liveLocation.latitude,
+      liveLocation.longitude
+    ]}
+    radius={10}
+    pathOptions={{
+      color: 'blue',
+      fillColor: 'blue',
+      fillOpacity: 0.8
+    }}
+  >
+    <Popup>Your Live Location</Popup>
+  </CircleMarker>
+)}
+              <CircleMarker
+                center={route.destination}
+                radius={9}
+                pathOptions={{ color: 'red' }}
+              >
+                <Popup>Destination</Popup>
+              </CircleMarker>
+
+              <Polyline
+                positions={route.coordinates}
+                pathOptions={{ color: 'blue', weight: 5 }}
+              />
             </MapContainer>
           </div>
-          <div className="notice" style={{ marginTop: '16px' }}><Route size={19}/><div><b>Walking route</b><span>{route.name}</span><span>Distance: {(route.distance / 1000).toFixed(2)} km</span><span>Estimated walking time: {Math.round(route.duration / 60)} minutes</span><span>Instruction {Math.min(stepIndex + 1, steps.length)} of {steps.length}: {steps[stepIndex]?.instruction}</span></div></div>
-        </>
+
+          <div className="notice" style={{ marginTop: '16px' }}>
+            <Route size={19}/>
+            <div>
+              <b>Route calculated</b>
+              <span>{route.name}</span>
+              <span>
+                Distance: {(route.distance / 1000).toFixed(2)} km
+              </span>
+              <span>
+                Estimated driving time: {Math.round(route.duration / 60)} minutes
+              </span>
+            </div>
+          </div>
+
+          <h3 style={{ marginTop: '20px' }}>Voice Instructions</h3>
+
+          <div className="notice subtle">
+            <Volume2 size={19}/>
+            <div>
+              <b>Instruction {stepIndex + 1} of {steps.length}</b>
+              <span>{steps[stepIndex]}</span>
+            </div>
+          </div>
+
+          <button
+            className="primary-btn"
+            onClick={() => speak(steps[stepIndex])}
+            style={{ marginTop: '12px' }}
+          >
+            <Volume2 size={18}/> Repeat Instruction
+          </button>
+
+          <button
+            className="secondary-btn"
+            onClick={speakNextStep}
+            disabled={stepIndex >= steps.length - 1}
+            style={{ marginTop: '12px' }}
+          >
+            Next Instruction <ArrowRight size={18}/>
+          </button>
+
+
+<button
+  className="primary-btn"
+  onClick={startVoiceNavigation}
+  disabled={isNavigating || !steps.length}
+  style={{ marginTop: '12px' }}
+>
+  <Volume2 size={18}/>
+  Start Voice Navigation
+</button>
+<button
+  disabled={loading}
+  onClick={() => {
+    stopVoiceNavigation();
+
+    offRouteAlertedRef.current = false;
+    setOffRoute(false);
+
+    if (!navigator.geolocation) {
+      speak('GPS is not supported on this device.');
+      return;
+    }
+
+    setLoading(true);
+
+    navigator.geolocation.getCurrentPosition(
+      async (position) => {
+        const coords = {
+          latitude: position.coords.latitude,
+          longitude: position.coords.longitude
+        };
+
+        setLocation(coords);
+        await handleDestination(coords);
+      },
+      (error) => {
+        setLoading(false);
+        setStatus('Unable to get your current location. Please check GPS permission.');
+        speak('Unable to get your current location.');
+      },
+      {
+        enableHighAccuracy: true,
+        maximumAge: 0,
+        timeout: 15000
+      }
+    );
+  }}
+>
+  Restart Navigation
+</button>
+<button
+  className="secondary-btn"
+  onClick={stopVoiceNavigation}
+  disabled={!isNavigating}
+  style={{ marginTop: '12px' }}
+>
+  Stop Navigation
+</button>
+
+        </div>
       )}
-      <div className="notice subtle" style={{ marginTop: '20px' }}><CircleHelp size={18}/><div><b>Accessibility and safety notice</b><span>This is an experimental walking route using public OpenStreetMap-based services. GPS can be inaccurate. It does not detect obstacles, potholes, stairs, traffic or safe crossings. Do not use it as a replacement for a white cane, guide dog or independent road-crossing checks.</span></div></div>
-      <span className="sr-only" aria-live="polite">{isNavigating ? 'Voice navigation is active.' : 'Voice navigation is not active.'}</span>
+
+      <div className="notice subtle" style={{ marginTop: '20px' }}>
+        <CheckCircle2 size={18}/>
+        <div>
+          <b>Active profile: {profile}</b>
+          <span>
+            Experimental road navigation only. Instructions are not live GPS turn alerts.
+            Routes are not verified for wheelchair accessibility. Always check
+            the route and pathway conditions independently.
+          </span>
+        </div>
+      </div>
     </div>
   );
 }
@@ -1548,7 +1915,6 @@ export default function App() {
   const [active, setActive] = useState('home');
   const [language, setLanguage] = useState('English');
   const [textReaderActive, setTextReaderActive] = useState(false);
-  const [voiceNavigationCommand, setVoiceNavigationCommand] = useState(null);
 
   const recognitionRef = useRef(null);
   const shouldListenRef = useRef(false);
@@ -1633,38 +1999,6 @@ export default function App() {
         speakAndResume(message);
         window.setTimeout(() => { commandBusyRef.current = false; }, 900);
       };
-
-      if (/\b(open|start|show) (the )?(audio )?navigation\b/.test(command) || command === 'navigation' || command === 'open maps') {
-        setProfile('blind');
-        setActive('wayfinding');
-        setScreen('dashboard');
-        setVoiceNavigationCommand({ type: 'open', id: Date.now() });
-        respond('Opening Navigation.');
-        return;
-      }
-
-      const destinationMatch = command.match(/(?:take me to|navigate to|destination is|destination)\s+(.+)/);
-      if (destinationMatch) {
-        const spokenDestination = destinationMatch[1].trim();
-        setProfile('blind');
-        setActive('wayfinding');
-        setScreen('dashboard');
-        setVoiceNavigationCommand({ type: 'destination', value: spokenDestination, id: Date.now() });
-        respond(`Finding a walking route to ${spokenDestination}.`);
-        return;
-      }
-
-      if (/\b(repeat directions|repeat instruction|repeat route)\b/.test(command)) {
-        setVoiceNavigationCommand({ type: 'repeat', id: Date.now() });
-        respond('Repeating the current walking direction.');
-        return;
-      }
-
-      if (/\b(stop navigation|cancel navigation)\b/.test(command)) {
-        setVoiceNavigationCommand({ type: 'stop', id: Date.now() });
-        respond('Stopping navigation.');
-        return;
-      }
 
       if (/\b(stop|close) (the )?text reader\b/.test(command)) {
         setTextReaderActive(false);
@@ -1808,7 +2142,7 @@ export default function App() {
         </motion.div>
       ) : (
         <motion.div key="dashboard" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-          <Dashboard profile={profile} onProfile={() => setScreen('profiles')} active={active} setActive={setActive} textReaderActive={textReaderActive} voiceNavigationCommand={voiceNavigationCommand} />
+          <Dashboard profile={profile} onProfile={() => setScreen('profiles')} active={active} setActive={setActive} textReaderActive={textReaderActive} />
         </motion.div>
       )}
     </AnimatePresence>
